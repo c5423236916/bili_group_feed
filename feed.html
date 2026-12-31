@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>B站关注分组动态</title>
+  <link rel="icon" type="image/png" href="icons/icon48.png" />
+  <link rel="stylesheet" href="src/styles/feed.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 左侧关注分组导航栏 -->
+    <aside id="sidebar" class="sidebar" aria-label="关注分组">
+      <div class="sidebar-header">
+        <div class="brand">
+          <img class="brand-logo" src="icons/icon48.png" alt="B站关注分组动态" />
+          <div class="brand-text">
+            <h1 class="brand-title">关注分组动态</h1>
+            <span class="brand-sub">按时间倒序 · 零冲突独立页</span>
+          </div>
+        </div>
+        <button id="btn-close-drawer" class="icon-btn mobile-only" type="button" title="收起分组菜单" aria-label="收起分组菜单">✕</button>
+      </div>
+
+      <div id="user-card" class="user-card">
+        <div class="user-avatar-placeholder">B</div>
+        <div class="user-meta">
+          <div class="user-name">正在读取登录状态…</div>
+          <div class="user-hint">复用当前浏览器 B 站登录态</div>
+        </div>
+      </div>
+
+      <div class="group-search-wrap">
+        <input
+          id="group-search-input"
+          class="search-input"
+          type="search"
+          placeholder="筛选分组（如：魔兽世界）"
+          autocomplete="off"
+        />
+      </div>
+
+      <nav id="group-list" class="group-list" aria-label="关注分组列表"></nav>
+
+      <div class="sidebar-footer">
+        <div class="footer-row">
+          <span class="footer-label">外观主题</span>
+          <div class="segmented" id="theme-switcher" role="group" aria-label="主题切换">
+            <button type="button" class="seg-btn" data-theme="auto">自动</button>
+            <button type="button" class="seg-btn" data-theme="light">浅色</button>
+            <button type="button" class="seg-btn" data-theme="dark">深色</button>
+          </div>
+        </div>
+        <div class="footer-row">
+          <span class="footer-label">点图标打开</span>
+          <div class="segmented" id="click-mode-switcher" role="group" aria-label="图标点击行为">
+            <button type="button" class="seg-btn" data-mode="tab">完整页</button>
+            <button type="button" class="seg-btn" data-mode="sidepanel">侧边栏</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 窄屏抽屉遮罩 -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <!-- 右侧视频流主区域 -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-open-drawer" class="icon-btn mobile-only" type="button" title="切换关注分组" aria-label="切换关注分组">☰</button>
+          <div class="active-group-heading">
+            <h2 id="active-group-title" class="active-group-title">全部关注</h2>
+            <span id="active-group-meta" class="active-group-meta">准备就绪</span>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="video-search-wrap">
+            <input
+              id="video-search-input"
+              class="search-input"
+              type="search"
+              placeholder="搜索当前分组视频标题或 UP 主"
+              autocomplete="off"
+            />
+          </div>
+
+          <div id="fetch-mode-group" class="segmented" role="group" aria-label="拉取模式" hidden>
+            <button type="button" class="seg-btn" data-fetch-mode="members" title="逐个拉取分组内 UP 主最新投稿，小中分组最完整">按UP精准</button>
+            <button type="button" class="seg-btn" data-fetch-mode="global" title="从全局视频动态流过滤，大分组更快更省请求">全局过滤</button>
+          </div>
+
+          <button id="btn-refresh" class="primary-btn" type="button" title="重新拉取最新视频">
+            <span class="btn-icon" aria-hidden="true">↻</span>
+            <span>刷新</span>
+          </button>
+
+          <button id="btn-open-full" class="ghost-btn sidepanel-only" type="button" title="在宽屏新标签页打开">
+            <span>全屏页</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 进度与状态提示条 -->
+      <div id="progress-bar-wrap" class="progress-wrap" hidden>
+        <div class="progress-track">
+          <div id="progress-bar-fill" class="progress-fill"></div>
+        </div>
+        <div id="progress-text" class="progress-text">正在拉取…</div>
+      </div>
+
+      <!-- 当前分组 UP 主横向筛选条 -->
+      <section id="member-strip-wrap" class="member-strip-wrap" hidden aria-label="分组内 UP 主筛选">
+        <div id="member-strip" class="member-strip"></div>
+      </section>
+
+      <!-- 状态提示（未登录 / 空分组 / 报错） -->
+      <section id="state-panel" class="state-panel" hidden></section>
+
+      <!-- 视频卡片网格 -->
+      <section id="video-grid" class="video-grid" aria-label="视频更新列表"></section>
+
+      <!-- 底部加载更多 / 统计 -->
+      <footer id="feed-footer" class="feed-footer" hidden>
+        <div id="footer-status" class="footer-status"></div>
+        <button id="btn-load-more" class="ghost-btn" type="button" hidden>加载更多视频</button>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 轻量 Toast 提示容器 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="src/feed.js"></script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "B站关注分组动态",
+  "short_name": "BiliGroupFeed",
+  "version": "1.0.0",
+  "description": "按 B 站关注分组聚合查看 UP 主最新更新视频，按发布时间倒序展示，零页面注入，与 BewlyCat 完美共存。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "打开 B 站关注分组动态",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "feed.html?view=sidepanel"
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "declarativeNetRequestWithHostAccess",
+    "storage",
+    "sidePanel",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "https://api.bilibili.com/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+  }
+}
