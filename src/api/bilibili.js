@@ -578,3 +578,382 @@ export async function fetchGroupVideosFromGlobalFeed(
     pagesFetched,
   };
 }
+
+/**
+ * 仅在内存中读取 B 站 CSRF 校验参数 bili_jct（不读取 SESSDATA，不持久化、不打印）。
+ */
+async function getBiliCsrfToken() {
+  if (!chrome?.cookies?.get) {
+    throw new BiliApiError('NO_COOKIES_API', '缺少浏览器 Cookie 权限，请重新加载扩展');
+  }
+  const cookie = await chrome.cookies.get({
+    url: 'https://www.bilibili.com',
+    name: 'bili_jct',
+  });
+  const token = cookie?.value || '';
+  if (!token) {
+    throw new BiliApiError(-101, '未检测到 B 站登录 CSRF 凭证，请先在浏览器登录 bilibili.com');
+  }
+  return token;
+}
+
+async function postBiliForm(path, fields, { signal } = {}) {
+  const csrf = await getBiliCsrfToken();
+  const body = new URLSearchParams();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && v !== null) {
+      body.set(k, String(v));
+    }
+  }
+  body.set('csrf', csrf);
+
+  let resp;
+  try {
+    resp = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+      body: body.toString(),
+      signal,
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    throw new BiliApiError('NETWORK_ERROR', '网络连接失败，请稍后重试', 0);
+  }
+
+  if (resp.status === 412) {
+    throw new BiliApiError(-412, '触发 B 站访问频率限制（412），请稍等片刻后重试', 412);
+  }
+  if (!resp.ok) {
+    throw new BiliApiError(`HTTP_${resp.status}`, `B 站写入接口异常（HTTP ${resp.status}）`, resp.status);
+  }
+
+  const json = await resp.json();
+  if (json.code === -101) {
+    throw new BiliApiError(-101, '登录状态已失效，请重新登录 bilibili.com');
+  }
+  return json;
+}
+
+/**
+ * 导出全部关注分组与全部关注 UP 主公开资料快照（不含任何凭据，可用于备份与分类整理）。
+ */
+export async function exportFullFollowSnapshot({ signal, onProgress } = {}) {
+  const nav = await fetchNavInfo({ signal });
+  if (!nav.isLogin || !nav.mid) {
+    throw new BiliApiError(-101, '尚未登录 B 站账号');
+  }
+
+  const tagsJson = await fetchBiliJson('/x/relation/tags', { signal });
+  if (tagsJson.code !== 0) {
+    throw new BiliApiError(tagsJson.code, tagsJson.message || '获取关注分组失败');
+  }
+  const tags = Array.isArray(tagsJson.data) ? tagsJson.data : [];
+  const upMap = new Map();
+
+  for (let i = 0; i < tags.length; i += 1) {
+    const tag = tags[i];
+    if (onProgress) {
+      onProgress(`正在读取分组「${tag.name}」(${i + 1}/${tags.length})…`);
+    }
+    for (let pn = 1; pn <= 20; pn += 1) {
+      const params = new URLSearchParams({
+        mid: String(nav.mid),
+        tagid: String(tag.tagid),
+        pn: String(pn),
+        ps: '50',
+        order_type: '',
+      });
+      const res = await fetchBiliJson(`/x/relation/tag?${params.toString()}`, { signal });
+      const list = Array.isArray(res.data) ? res.data : [];
+      for (const u of list) {
+        const mid = Number(u.mid);
+        if (!mid) continue;
+        const prev = upMap.get(mid) || {
+          mid,
+          uname: String(u.uname || ''),
+          sign: String(u.sign || ''),
+          official: String(u.official_verify?.desc || ''),
+          officialType: Number.isInteger(u.official_verify?.type) ? u.official_verify.type : -1,
+          mtime: Number(u.mtime) || 0,
+          tags: new Set(),
+        };
+        prev.tags.add(Number(tag.tagid));
+        if (Array.isArray(u.tag)) {
+          for (const t of u.tag) prev.tags.add(Number(t));
+        }
+        upMap.set(mid, prev);
+      }
+      if (list.length < 50) break;
+      await sleep(90, signal);
+    }
+  }
+
+  // 用 followings 复核补漏（避免极端情况下有未归入任何 tag 的账号）
+  if (onProgress) {
+    onProgress('正在核对全量关注名单，确保无遗漏…');
+  }
+  for (let pn = 1; pn <= 20; pn += 1) {
+    const res = await fetchBiliJson(
+      `/x/relation/followings?vmid=${encodeURIComponent(String(nav.mid))}&pn=${pn}&ps=50&order=desc`,
+      { signal }
+    ).catch(() => null);
+    const list = Array.isArray(res?.data?.list) ? res.data.list : [];
+    if (list.length === 0) break;
+    for (const u of list) {
+      const mid = Number(u.mid);
+      if (!mid) continue;
+      const prev = upMap.get(mid) || {
+        mid,
+        uname: String(u.uname || ''),
+        sign: String(u.sign || ''),
+        official: String(u.official_verify?.desc || ''),
+        officialType: Number.isInteger(u.official_verify?.type) ? u.official_verify.type : -1,
+        mtime: Number(u.mtime) || 0,
+        tags: new Set(),
+      };
+      if (Array.isArray(u.tag) && u.tag.length > 0) {
+        for (const t of u.tag) prev.tags.add(Number(t));
+      } else if (prev.tags.size === 0) {
+        prev.tags.add(0);
+      }
+      upMap.set(mid, prev);
+    }
+    if (list.length < 50) break;
+    await sleep(90, signal);
+  }
+
+  return {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    myMid: nav.mid,
+    tags: tags.map((t) => ({
+      tagid: Number(t.tagid),
+      name: String(t.name || ''),
+      count: Number(t.count) || 0,
+    })),
+    users: Array.from(upMap.values()).map((u) => ({
+      mid: u.mid,
+      uname: u.uname,
+      sign: u.sign,
+      official: u.official,
+      officialType: u.officialType,
+      mtime: u.mtime,
+      tags: Array.from(u.tags),
+    })),
+  };
+}
+
+/**
+ * 为指定一批 UP 主补充近期视频标题（用于精准识别没有签名或简介模糊的 UP 主）。
+ */
+export async function enrichMembersRecentTitles(mids, { signal, onProgress, concurrency = 3 } = {}) {
+  const uniqueMids = Array.from(new Set(mids.map((m) => Number(m)).filter(Boolean)));
+  const results = {};
+  let cursor = 0;
+  let done = 0;
+
+  async function worker() {
+    while (cursor < uniqueMids.length) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const idx = cursor;
+      cursor += 1;
+      const mid = uniqueMids[idx];
+      try {
+        const res = await fetchUpRecentVideos({ mid, uname: '', face: '' }, { pageSize: 4, signal });
+        results[String(mid)] = res.videos.map((v) => v.title).slice(0, 4);
+      } catch (err) {
+        if (err?.name === 'AbortError' || err?.code === -101) throw err;
+        results[String(mid)] = [];
+      } finally {
+        done += 1;
+        if (onProgress) {
+          onProgress(done, uniqueMids.length);
+        }
+      }
+      if (cursor < uniqueMids.length) {
+        await sleep(110, signal);
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, uniqueMids.length) }, () => worker()));
+  return results;
+}
+
+export async function createFollowTag(name, { signal } = {}) {
+  const json = await postBiliForm('/x/relation/tag/create', { tag: name }, { signal });
+  if (json.code !== 0) {
+    throw new BiliApiError(json.code, json.message || `创建分组「${name}」失败`);
+  }
+  return Number(json.data?.tagid);
+}
+
+export async function renameFollowTag(tagid, name, { signal } = {}) {
+  const json = await postBiliForm('/x/relation/tag/update', { tagid, name }, { signal });
+  if (json.code !== 0) {
+    throw new BiliApiError(json.code, json.message || `重命名分组 ${tagid} 失败`);
+  }
+  return true;
+}
+
+export async function deleteFollowTag(tagid, { signal } = {}) {
+  const json = await postBiliForm('/x/relation/tag/del', { tagid }, { signal });
+  if (json.code !== 0) {
+    throw new BiliApiError(json.code, json.message || `删除分组 ${tagid} 失败`);
+  }
+  return true;
+}
+
+export async function assignUsersToTag(fids, tagids, { signal } = {}) {
+  const fidStr = fids.map((id) => String(id)).join(',');
+  const tagStr = Array.isArray(tagids) ? tagids.map((t) => String(t)).join(',') : String(tagids);
+  const json = await postBiliForm(
+    '/x/relation/tags/addUsers',
+    { fids: fidStr, tagids: tagStr },
+    { signal }
+  );
+  if (json.code !== 0) {
+    throw new BiliApiError(json.code, json.message || '批量移动 UP 主分组失败');
+  }
+  return true;
+}
+
+/**
+ * 按结构化方案批量整理 B 站关注分组：
+ * plan 格式：
+ * {
+ *   rename?: [{ tagid: number, newName: string }],
+ *   deleteBeforeCreate?: number[],
+ *   create?: string[],
+ *   assign?: [{ tagName: string, tagid?: number, mids: number[] }],
+ *   deleteAfterAssign?: number[]
+ * }
+ */
+export async function applyFollowGroupPlan(plan, { signal, onLog } = {}) {
+  const log = (msg) => {
+    if (onLog) onLog(msg);
+  };
+
+  const report = {
+    startedAt: new Date().toISOString(),
+    renamed: [],
+    created: [],
+    deleted: [],
+    assignedBatches: 0,
+    assignedUsers: 0,
+    errors: [],
+  };
+
+  const refreshTagNameMap = async () => {
+    const tagsJson = await fetchBiliJson('/x/relation/tags', { signal });
+    const list = Array.isArray(tagsJson.data) ? tagsJson.data : [];
+    const byName = new Map();
+    const byId = new Map();
+    for (const t of list) {
+      byName.set(String(t.name), Number(t.tagid));
+      byId.set(Number(t.tagid), String(t.name));
+    }
+    return { byName, byId };
+  };
+
+  // 1. 重命名既有分组
+  for (const item of plan.rename || []) {
+    try {
+      await renameFollowTag(item.tagid, item.newName, { signal });
+      report.renamed.push(item);
+      log(`已重命名分组 #${item.tagid} -> 「${item.newName}」`);
+    } catch (err) {
+      report.errors.push(`重命名 #${item.tagid} -> ${item.newName}: ${err.message}`);
+      log(`重命名失败 #${item.tagid}: ${err.message}`);
+    }
+    await sleep(350, signal);
+  }
+
+  // 2. 如有必要先删除待腾出名额的旧分组（不会取关，成员会暂落回默认分组，紧接着第 4 步会归位）
+  for (const tagid of plan.deleteBeforeCreate || []) {
+    try {
+      await deleteFollowTag(tagid, { signal });
+      report.deleted.push(tagid);
+      log(`已删除旧分组 #${tagid}`);
+    } catch (err) {
+      report.errors.push(`删除分组 #${tagid}: ${err.message}`);
+      log(`删除失败 #${tagid}: ${err.message}`);
+    }
+    await sleep(350, signal);
+  }
+
+  let { byName } = await refreshTagNameMap();
+
+  // 3. 创建新分组（已存在同名则跳过）
+  for (const name of plan.create || []) {
+    if (byName.has(name)) {
+      log(`分组「${name}」已存在 (#${byName.get(name)})，直接使用`);
+      continue;
+    }
+    try {
+      const newId = await createFollowTag(name, { signal });
+      byName.set(name, newId);
+      report.created.push({ name, tagid: newId });
+      log(`已新建分组「${name}」(#${newId})`);
+    } catch (err) {
+      report.errors.push(`创建分组「${name}」: ${err.message}`);
+      log(`创建分组「${name}」失败: ${err.message}`);
+    }
+    await sleep(400, signal);
+  }
+
+  ({ byName } = await refreshTagNameMap());
+
+  // 4. 分批归位 UP 主（每批最多 20 人，带限流间隔防风控）
+  const batchSize = 20;
+  for (const entry of plan.assign || []) {
+    const tagid =
+      entry.tagid !== undefined && entry.tagid !== null
+        ? Number(entry.tagid)
+        : entry.tagName === '默认分组'
+          ? 0
+          : byName.get(entry.tagName);
+
+    if (tagid === undefined || Number.isNaN(tagid)) {
+      const msg = `未找到目标分组「${entry.tagName}」的 tagid，跳过 ${entry.mids?.length || 0} 位 UP 主`;
+      report.errors.push(msg);
+      log(msg);
+      continue;
+    }
+
+    const mids = Array.from(new Set((entry.mids || []).map((m) => Number(m)).filter(Boolean)));
+    for (let i = 0; i < mids.length; i += batchSize) {
+      const chunk = mids.slice(i, i + batchSize);
+      try {
+        await assignUsersToTag(chunk, [tagid], { signal });
+        report.assignedBatches += 1;
+        report.assignedUsers += chunk.length;
+        log(`已归位「${entry.tagName}」第 ${i + 1}-${i + chunk.length} / ${mids.length} 位 UP 主`);
+      } catch (err) {
+        report.errors.push(`归位「${entry.tagName}」(${chunk.length}人): ${err.message}`);
+        log(`归位失败「${entry.tagName}」: ${err.message}`);
+      }
+      await sleep(420, signal);
+    }
+  }
+
+  // 5. 清理废弃旧分组
+  for (const tagid of plan.deleteAfterAssign || []) {
+    try {
+      await deleteFollowTag(tagid, { signal });
+      report.deleted.push(tagid);
+      log(`已清理废弃分组 #${tagid}`);
+    } catch (err) {
+      report.errors.push(`清理分组 #${tagid}: ${err.message}`);
+      log(`清理失败 #${tagid}: ${err.message}`);
+    }
+    await sleep(350, signal);
+  }
+
+  report.finishedAt = new Date().toISOString();
+  return report;
+}

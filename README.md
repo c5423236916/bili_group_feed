@@ -14,7 +14,10 @@
   - 零 `content_scripts`，不注入、不修改任何 `bilibili.com` 页面 DOM 与 CSS。
   - 提供独立宽屏标签页与 Chrome 原生侧边栏（Side Panel）双形态，支持浅色 / 深色 / 跟随系统主题。
   - 通过严格限定 `initiatorDomains: [chrome.runtime.id]` 的 `declarativeNetRequest` 规则仅为本扩展自身 API 请求补全 Referer/Origin，对 B 站网页和其他扩展零干扰。
-- **隐私与安全**：复用浏览器已有 B 站登录态（`credentials: 'include'`），不读取、不保存、不上传任何 Cookie 或密码。
+- **关注分组备份与批量整理助手**：
+  - 支持一键导出当前全部分组与关注 UP 主清单作为本地 JSON 备份，随时可一键导入还原。
+  - 支持通过文件或剪贴板导入 JSON 分组整理方案，分批限流完成分组重命名、新建、清理与 UP 主批量归位（绝不取关任何 UP 主）。
+- **隐私与安全**：复用浏览器已有 B 站登录态（`credentials: 'include'`），不读取、不保存、不上传 `SESSDATA` 或密码；仅在执行分组写入操作时临时在内存读取官方 CSRF 校验参数 `bili_jct`。
 
 ## 安装方式（Chrome 加载已解压扩展）
 

@@ -58,6 +58,9 @@
             <button type="button" class="seg-btn" data-mode="sidepanel">侧边栏</button>
           </div>
         </div>
+        <button id="btn-open-organizer" class="ghost-btn organizer-trigger-btn" type="button">
+          分组整理与备份
+        </button>
       </div>
     </aside>
 
@@ -127,6 +130,33 @@
         <button id="btn-load-more" class="ghost-btn" type="button" hidden>加载更多视频</button>
       </footer>
     </main>
+  </div>
+
+  <!-- 分组整理与备份弹窗 -->
+  <div id="organizer-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="organizer-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="organizer-modal-title" class="modal-title">关注分组备份与批量整理</h3>
+        <button id="btn-close-organizer" class="icon-btn" type="button" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-hint">导出当前全部分组与关注 UP 主清单作为本地备份，或导入结构化 JSON 方案批量新建/改名/清理分组并归位 UP 主（绝不会取关任何 UP 主）。</p>
+        <div class="organizer-actions">
+          <button id="btn-export-snapshot" class="primary-btn" type="button">导出全量关注快照（备份）</button>
+          <button id="btn-export-enriched" class="ghost-btn" type="button">补查 UP 主近期视频标题</button>
+          <label class="ghost-btn file-btn" for="input-plan-file">导入分组方案 JSON</label>
+          <button id="btn-import-clipboard" class="ghost-btn" type="button">从剪贴板导入方案</button>
+          <input id="input-plan-file" type="file" accept=".json,application/json" hidden />
+        </div>
+        <div id="organizer-plan-preview" class="plan-preview" hidden>
+          <div id="organizer-plan-summary" class="plan-summary"></div>
+          <div class="organizer-actions">
+            <button id="btn-apply-plan" class="primary-btn" type="button">开始执行批量整理</button>
+          </div>
+        </div>
+        <div id="organizer-log" class="organizer-log" aria-live="polite"></div>
+      </div>
+    </div>
   </div>
 
   <!-- 轻量 Toast 提示容器 -->

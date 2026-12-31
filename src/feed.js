@@ -4,6 +4,9 @@
  */
 import {
   BiliApiError,
+  applyFollowGroupPlan,
+  enrichMembersRecentTitles,
+  exportFullFollowSnapshot,
   fetchFollowGroups,
   fetchGlobalVideoFeedPage,
   fetchGroupMembers,
@@ -57,6 +60,17 @@ const dom = {
   footerStatus: document.getElementById('footer-status'),
   btnLoadMore: document.getElementById('btn-load-more'),
   toastContainer: document.getElementById('toast-container'),
+  btnOpenOrganizer: document.getElementById('btn-open-organizer'),
+  organizerModal: document.getElementById('organizer-modal'),
+  btnCloseOrganizer: document.getElementById('btn-close-organizer'),
+  btnExportSnapshot: document.getElementById('btn-export-snapshot'),
+  btnExportEnriched: document.getElementById('btn-export-enriched'),
+  btnImportClipboard: document.getElementById('btn-import-clipboard'),
+  inputPlanFile: document.getElementById('input-plan-file'),
+  organizerPlanPreview: document.getElementById('organizer-plan-preview'),
+  organizerPlanSummary: document.getElementById('organizer-plan-summary'),
+  btnApplyPlan: document.getElementById('btn-apply-plan'),
+  organizerLog: document.getElementById('organizer-log'),
 };
 
 const state = {
@@ -77,6 +91,8 @@ const state = {
   isLoading: false,
   isLoadingMore: false,
   abortController: null,
+  pendingOrganizerJson: null,
+  organizerBusy: false,
 };
 
 function showToast(message) {
@@ -922,7 +938,276 @@ function renderLoginRequired() {
   });
 }
 
+function downloadJsonFile(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = el('a', { attrs: { href: url, download: filename } });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function appendOrganizerLog(line) {
+  const time = new Date().toTimeString().slice(0, 8);
+  dom.organizerLog.textContent += `[${time}] ${line}\n`;
+  dom.organizerLog.scrollTop = dom.organizerLog.scrollHeight;
+}
+
+function setOrganizerBusy(busy) {
+  state.organizerBusy = busy;
+  dom.btnExportSnapshot.disabled = busy;
+  dom.btnExportEnriched.disabled = busy;
+  dom.btnImportClipboard.disabled = busy;
+  dom.btnApplyPlan.disabled = busy;
+  dom.inputPlanFile.disabled = busy;
+}
+
+function buildRestorePlanFromSnapshot(snapshot) {
+  const customTags = (snapshot.tags || []).filter((t) => Number(t.tagid) > 0);
+  const tagNameById = new Map(customTags.map((t) => [Number(t.tagid), String(t.name)]));
+  const byTagName = new Map();
+  for (const t of customTags) {
+    byTagName.set(String(t.name), []);
+  }
+  const defaultMids = [];
+
+  for (const u of snapshot.users || []) {
+    const mid = Number(u.mid);
+    if (!mid) continue;
+    const customTagIds = (u.tags || []).map(Number).filter((id) => id > 0 && tagNameById.has(id));
+    if (customTagIds.length === 0) {
+      defaultMids.push(mid);
+    } else {
+      const firstName = tagNameById.get(customTagIds[0]);
+      byTagName.get(firstName).push(mid);
+    }
+  }
+
+  const assign = [];
+  for (const [tagName, mids] of byTagName.entries()) {
+    if (mids.length > 0) assign.push({ tagName, mids });
+  }
+  if (defaultMids.length > 0) {
+    assign.push({ tagName: '默认分组', tagid: 0, mids: defaultMids });
+  }
+
+  return {
+    create: customTags.map((t) => String(t.name)),
+    assign,
+  };
+}
+
+async function handleExportSnapshot() {
+  if (state.organizerBusy) return;
+  setOrganizerBusy(true);
+  dom.organizerLog.textContent = '';
+  appendOrganizerLog('开始导出全部关注分组与关注 UP 主快照…');
+  try {
+    const snapshot = await exportFullFollowSnapshot({
+      onProgress: (msg) => appendOrganizerLog(msg),
+    });
+    downloadJsonFile('bili_follow_snapshot.json', snapshot);
+    appendOrganizerLog(
+      `导出完成！共 ${snapshot.tags.length} 个分组、${snapshot.users.length} 位 UP 主，已保存 bili_follow_snapshot.json`
+    );
+    showToast(`已导出 ${snapshot.users.length} 位 UP 主备份快照`);
+  } catch (err) {
+    appendOrganizerLog(`导出失败：${err?.message || '未知错误'}`);
+    showToast(err?.message || '导出失败');
+  } finally {
+    setOrganizerBusy(false);
+  }
+}
+
+async function handleEnrichDefaultAndUnclear() {
+  if (state.organizerBusy) return;
+  setOrganizerBusy(true);
+  dom.organizerLog.textContent = '';
+  appendOrganizerLog('正在获取默认分组及全部 UP 主，准备补查近期投稿标题…');
+  try {
+    const snapshot = await exportFullFollowSnapshot({
+      onProgress: (msg) => appendOrganizerLog(msg),
+    });
+    const targetMids = snapshot.users
+      .filter((u) => {
+        const inDefault = u.tags.includes(0) || u.tags.length === 0;
+        const sparse = !u.official && (!u.sign || u.sign.trim().length < 8);
+        return inDefault || sparse;
+      })
+      .map((u) => u.mid);
+
+    appendOrganizerLog(`共筛选出 ${targetMids.length} 位需要补查近期视频标题的 UP 主…`);
+    const titlesMap = await enrichMembersRecentTitles(targetMids, {
+      concurrency: 3,
+      onProgress: (done, total) => {
+        if (done === total || done % 15 === 0) {
+          appendOrganizerLog(`补查进度：${done} / ${total}`);
+        }
+      },
+    });
+
+    const out = {
+      exportedAt: new Date().toISOString(),
+      myMid: snapshot.myMid,
+      totalChecked: targetMids.length,
+      recentTitles: titlesMap,
+    };
+    downloadJsonFile('bili_follow_enriched.json', out);
+    appendOrganizerLog(`补查完成！已下载 bili_follow_enriched.json（覆盖 ${targetMids.length} 位 UP 主）`);
+    showToast(`已补查 ${targetMids.length} 位 UP 主近期标题`);
+  } catch (err) {
+    appendOrganizerLog(`补查失败：${err?.message || '未知错误'}`);
+    showToast(err?.message || '补查失败');
+  } finally {
+    setOrganizerBusy(false);
+  }
+}
+
+function loadPlanJsonText(text) {
+  try {
+    const parsed = JSON.parse(text);
+    state.pendingOrganizerJson = parsed;
+    dom.organizerPlanPreview.hidden = false;
+
+    if (Array.isArray(parsed.enrichMids)) {
+      dom.organizerPlanSummary.textContent =
+        `检测到【近期视频标题补查清单】\n待补查 UP 主数量：${parsed.enrichMids.length} 位`;
+      dom.btnApplyPlan.textContent = '开始补查并导出结果';
+      return;
+    }
+
+    if (parsed.schemaVersion === 1 && Array.isArray(parsed.users) && Array.isArray(parsed.tags)) {
+      dom.organizerPlanSummary.textContent =
+        `检测到【关注分组原始备份快照】（导出时间：${parsed.exportedAt || '未知'}）\n分组数：${parsed.tags.length}，UP 主数：${parsed.users.length}\n点击下方按钮可将分组恢复至该备份状态。`;
+      dom.btnApplyPlan.textContent = '按此备份还原分组';
+      return;
+    }
+
+    const totalAssign = (parsed.assign || []).reduce((acc, g) => acc + (g.mids?.length || 0), 0);
+    const lines = [
+      '检测到【关注分组批量整理方案】',
+      `重命名分组：${(parsed.rename || []).length} 个`,
+      `新建分组：${(parsed.create || []).length} 个`,
+      `删除旧分组：${(parsed.deleteBeforeCreate || []).length + (parsed.deleteAfterAssign || []).length} 个`,
+      `规划归位 UP 主：${totalAssign} 位（分布于 ${(parsed.assign || []).length} 个分组）`,
+    ];
+    dom.organizerPlanSummary.textContent = lines.join('\n');
+    dom.btnApplyPlan.textContent = '开始执行批量整理';
+  } catch {
+    state.pendingOrganizerJson = null;
+    dom.organizerPlanPreview.hidden = true;
+    showToast('JSON 解析失败，请检查内容格式');
+  }
+}
+
+async function handlePlanFileSelected(file) {
+  if (!file) return;
+  const text = await file.text();
+  loadPlanJsonText(text);
+}
+
+async function handleImportFromClipboard() {
+  if (state.organizerBusy) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text || !text.trim()) {
+      showToast('剪贴板为空，请先复制方案 JSON');
+      return;
+    }
+    loadPlanJsonText(text);
+    showToast('已从剪贴板读取方案');
+  } catch {
+    showToast('读取剪贴板失败，请改用「导入分组方案 JSON」');
+  }
+}
+
+async function handleApplyPendingJson() {
+  const payload = state.pendingOrganizerJson;
+  if (!payload || state.organizerBusy) return;
+  setOrganizerBusy(true);
+  dom.organizerLog.textContent = '';
+
+  try {
+    if (Array.isArray(payload.enrichMids)) {
+      appendOrganizerLog(`开始按清单补查 ${payload.enrichMids.length} 位 UP 主近期视频标题…`);
+      const recentTitles = await enrichMembersRecentTitles(payload.enrichMids, {
+        concurrency: 3,
+        onProgress: (done, total) => {
+          if (done === total || done % 15 === 0) {
+            appendOrganizerLog(`补查进度：${done} / ${total}`);
+          }
+        },
+      });
+      downloadJsonFile('bili_follow_enriched.json', {
+        exportedAt: new Date().toISOString(),
+        totalChecked: payload.enrichMids.length,
+        recentTitles,
+      });
+      appendOrganizerLog('补查完成，已保存 bili_follow_enriched.json');
+      showToast('补查完成并已导出');
+      return;
+    }
+
+    const plan =
+      payload.schemaVersion === 1 && Array.isArray(payload.users)
+        ? buildRestorePlanFromSnapshot(payload)
+        : payload;
+
+    appendOrganizerLog('开始执行 B 站关注分组整理方案…');
+    const report = await applyFollowGroupPlan(plan, {
+      onLog: (msg) => appendOrganizerLog(msg),
+    });
+
+    downloadJsonFile('bili_apply_report.json', report);
+    appendOrganizerLog(
+      `执行结束！共归位 ${report.assignedUsers} 位 UP 主（${report.assignedBatches} 批），错误 ${report.errors.length} 条。已导出 bili_apply_report.json`
+    );
+    showToast(
+      report.errors.length === 0
+        ? `整理完成，已归位 ${report.assignedUsers} 位 UP 主`
+        : `整理完成（有 ${report.errors.length} 条告警，请查看日志）`
+    );
+
+    // 清空缓存并刷新左侧关注分组
+    state.membersCache.clear();
+    state.feedCache.clear();
+    const groups = await fetchFollowGroups(state.user.mid);
+    state.groups = groups;
+    if (!groups.some((g) => g.id === state.activeGroupId)) {
+      state.activeGroupId = 'ALL';
+    }
+    renderGroupList();
+    await loadActiveFeed({ forceRefresh: true });
+  } catch (err) {
+    appendOrganizerLog(`执行异常：${err?.message || '未知错误'}`);
+    showToast(err?.message || '执行失败');
+  } finally {
+    setOrganizerBusy(false);
+  }
+}
+
 function bindEvents() {
+  dom.btnOpenOrganizer.addEventListener('click', () => {
+    dom.organizerModal.hidden = false;
+  });
+  dom.btnCloseOrganizer.addEventListener('click', () => {
+    if (!state.organizerBusy) dom.organizerModal.hidden = true;
+  });
+  dom.organizerModal.addEventListener('click', (e) => {
+    if (e.target === dom.organizerModal && !state.organizerBusy) {
+      dom.organizerModal.hidden = true;
+    }
+  });
+  dom.btnExportSnapshot.addEventListener('click', () => handleExportSnapshot());
+  dom.btnExportEnriched.addEventListener('click', () => handleEnrichDefaultAndUnclear());
+  dom.btnImportClipboard.addEventListener('click', () => handleImportFromClipboard());
+  dom.inputPlanFile.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    handlePlanFileSelected(file);
+    e.target.value = '';
+  });
+  dom.btnApplyPlan.addEventListener('click', () => handleApplyPendingJson());
   dom.btnOpenDrawer.addEventListener('click', () => setDrawerOpen(true));
   dom.btnCloseDrawer.addEventListener('click', () => setDrawerOpen(false));
   dom.drawerBackdrop.addEventListener('click', () => setDrawerOpen(false));

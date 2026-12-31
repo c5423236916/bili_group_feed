@@ -28,10 +28,13 @@
     "declarativeNetRequestWithHostAccess",
     "storage",
     "sidePanel",
-    "contextMenus"
+    "contextMenus",
+    "cookies",
+    "clipboardRead"
   ],
   "host_permissions": [
-    "https://api.bilibili.com/*"
+    "https://api.bilibili.com/*",
+    "https://www.bilibili.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
