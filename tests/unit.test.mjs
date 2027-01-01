@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 
 import { md5Hex } from '../src/utils/md5.js';
 import { encWbi, extractWbiKeyFromUrl, getMixinKey } from '../src/utils/wbi.js';
-import { sanitizeBiliImageUrl, sanitizeBiliLink } from '../src/utils/safe-dom.js';
+import {
+  buildBiliLinkAttrs,
+  optimizeBiliImageUrl,
+  sanitizeBiliImageUrl,
+  sanitizeBiliLink,
+} from '../src/utils/safe-dom.js';
 import { formatRelativeTime, formatStatCount, mergeAndSortVideos } from '../src/utils/format.js';
 import { parseDynamicVideoItem, parseSpaceArchiveItem } from '../src/api/bilibili.js';
 
@@ -71,6 +76,43 @@ test('URL 与图片地址白名单防 XSS 校验', () => {
   );
   assert.equal(sanitizeBiliImageUrl('https://evil.com/a.jpg'), '');
   assert.equal(sanitizeBiliImageUrl('javascript:alert(1)'), '');
+
+  // B 站 CDN WebP 缩略图加速参数校验
+  assert.equal(
+    optimizeBiliImageUrl('http://i0.hdslb.com/bfs/archive/test.jpg', 'cover'),
+    'https://i0.hdslb.com/bfs/archive/test.jpg@640w_400h_1c.webp'
+  );
+  assert.equal(
+    optimizeBiliImageUrl('https://i1.hdslb.com/bfs/face/avatar.jpg', 'avatar'),
+    'https://i1.hdslb.com/bfs/face/avatar.jpg@96w_96h_1c.webp'
+  );
+  // 已有 @ 参数或 GIF 动图不应重复改写
+  assert.equal(
+    optimizeBiliImageUrl('https://i0.hdslb.com/bfs/archive/test.jpg@320w.webp', 'cover'),
+    'https://i0.hdslb.com/bfs/archive/test.jpg@320w.webp'
+  );
+  assert.equal(
+    optimizeBiliImageUrl('https://i1.hdslb.com/bfs/face/anim.gif', 'avatar'),
+    'https://i1.hdslb.com/bfs/face/anim.gif'
+  );
+  assert.equal(optimizeBiliImageUrl('https://evil.com/a.jpg', 'cover'), '');
+
+  // 同源融合模式下 www.bilibili.com 视频链接保留同源 opener（确保有声播放），跨子域或独立页保持隔离
+  assert.deepEqual(buildBiliLinkAttrs('https://www.bilibili.com/video/BV1xx411c7m9/', true), {
+    href: 'https://www.bilibili.com/video/BV1xx411c7m9/',
+    target: '_blank',
+    rel: 'opener',
+  });
+  assert.deepEqual(buildBiliLinkAttrs('https://space.bilibili.com/1001', true), {
+    href: 'https://space.bilibili.com/1001',
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  });
+  assert.deepEqual(buildBiliLinkAttrs('https://www.bilibili.com/video/BV1xx411c7m9/', false), {
+    href: 'https://www.bilibili.com/video/BV1xx411c7m9/',
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  });
 });
 
 test('视频解析、去重合并与按发布时间严格倒序排序', () => {
@@ -153,7 +195,27 @@ test('数字与相对时间格式化', () => {
 test('Manifest 配置、图标完整性及静态安全规范检查', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.content_scripts, undefined, '禁止注入 content_scripts，确保与 BewlyCat 零冲突');
+
+  // content_scripts 严格限定仅注入 B 站首页（BewlyCat 主页），绝不注入视频/番剧播放页
+  assert.ok(Array.isArray(manifest.content_scripts) && manifest.content_scripts.length === 1);
+  const cs = manifest.content_scripts[0];
+  assert.deepEqual(cs.matches, [
+    'https://www.bilibili.com/',
+    'https://www.bilibili.com/?*',
+    'https://www.bilibili.com/index.html*',
+  ]);
+  for (const m of cs.matches) {
+    assert.equal(m.includes('/video'), false, '禁止向视频播放页注入脚本');
+    assert.equal(m.includes('/bangumi'), false, '禁止向番剧播放页注入脚本');
+    assert.equal(m.includes('<all_urls>'), false, '禁止宽泛全网注入');
+  }
+  for (const jsPath of cs.js) {
+    assert.ok(fs.existsSync(path.join(rootDir, jsPath)), `缺少 content script 文件: ${jsPath}`);
+  }
+
+  // web_accessible_resources 仅向 www.bilibili.com 开放
+  assert.ok(Array.isArray(manifest.web_accessible_resources) && manifest.web_accessible_resources.length === 1);
+  assert.deepEqual(manifest.web_accessible_resources[0].matches, ['https://www.bilibili.com/*']);
 
   for (const iconPath of Object.values(manifest.icons)) {
     assert.ok(fs.existsSync(path.join(rootDir, iconPath)), `缺少图标文件: ${iconPath}`);
@@ -196,6 +258,17 @@ test('Manifest 配置、图标完整性及静态安全规范检查', () => {
         re.test(stripped),
         false,
         `安全规范违例：${path.relative(rootDir, file)} 命中禁用模式 ${re}`
+      );
+    }
+
+    // 校验所有相对路径 ES Module 导入的目标文件真实存在
+    const importRe = /import\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+    let m;
+    while ((m = importRe.exec(stripped)) !== null) {
+      const target = path.resolve(path.dirname(file), m[1]);
+      assert.ok(
+        fs.existsSync(target),
+        `模块导入路径不存在：${path.relative(rootDir, file)} -> ${m[1]}`
       );
     }
   }

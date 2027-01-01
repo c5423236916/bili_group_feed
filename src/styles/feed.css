@@ -1,4 +1,14 @@
-:root {
+:host {
+  all: initial;
+  font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root,
+:host,
+.bgf-root {
   --bg-page: #f4f6f9;
   --bg-sidebar: #ffffff;
   --bg-surface: #ffffff;
@@ -18,6 +28,9 @@
   --radius-md: 12px;
   --radius-lg: 16px;
   --sidebar-width: 256px;
+  --fab-bg: rgba(255, 255, 255, 0.88);
+  --fab-border: rgba(24, 25, 28, 0.1);
+  --fab-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,7 +52,8 @@
   }
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+.bgf-root[data-resolved-theme="dark"] {
   --bg-page: #141519;
   --bg-sidebar: #1c1e24;
   --bg-surface: #1f2229;
@@ -54,6 +68,9 @@
   --accent-soft: rgba(0, 174, 236, 0.18);
   --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.28);
   --shadow-card-hover: 0 12px 26px rgba(0, 0, 0, 0.45);
+  --fab-bg: rgba(31, 34, 41, 0.88);
+  --fab-border: rgba(255, 255, 255, 0.14);
+  --fab-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 *,
@@ -845,7 +862,7 @@ input {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 9990;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -939,7 +956,7 @@ input {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 90;
+  z-index: 9995;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1009,5 +1026,318 @@ body.is-sidepanel .sidepanel-only {
   .progress-wrap {
     padding-left: 14px;
     padding-right: 14px;
+  }
+}
+
+/* ===== BewlyCat 页内同源融合浮层与悬浮入口 ===== */
+.bgf-root {
+  font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.bgf-fab {
+  position: fixed;
+  left: 18px;
+  bottom: 24px;
+  z-index: 20;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 42px;
+  padding: 0 15px 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--fab-border);
+  background: var(--fab-bg);
+  color: var(--text-primary);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--fab-shadow);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  font-weight: 600;
+  font-size: 13px;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
+}
+
+.bgf-fab:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.bgf-fab.is-dragging {
+  cursor: grabbing;
+  transform: scale(1.03);
+  transition: none;
+}
+
+.bgf-fab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), var(--pink));
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.bgf-fab-label {
+  white-space: nowrap;
+}
+
+.bgf-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: auto;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  animation: bgfFadeIn 0.16s ease-out;
+}
+
+@keyframes bgfFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.app-shell.is-overlay {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-page);
+  color: var(--text-primary);
+}
+
+.app-shell.is-overlay .sidebar {
+  height: 100%;
+  position: relative;
+}
+
+.app-shell.is-overlay .main-area {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ===== BewlyCat 首页 Tab 栏下方原生嵌入模式（横向分组胶囊栏 + 全宽视频流） ===== */
+.bgf-embedded-wrap {
+  width: 100%;
+}
+
+.app-shell.is-embedded {
+  flex-direction: column;
+  height: var(--bgf-embed-height, calc(100vh - 148px));
+  min-height: 460px;
+  overflow: hidden;
+  border-radius: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  box-shadow: none;
+  animation: bgfFadeIn 0.14s ease-out;
+}
+
+/* 原左侧栏在嵌入模式下改造为紧跟 BewlyCat 菜单栏下方的横向圆角胶囊栏 */
+.app-shell.is-embedded .sidebar {
+  position: relative;
+  top: auto;
+  width: 100%;
+  height: auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--fab-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  z-index: 25;
+}
+
+/* 嵌入模式下隐藏顶部品牌介绍、用户信息卡片与外观主题行（自动跟随 BewlyCat 主题） */
+.app-shell.is-embedded .sidebar-header,
+.app-shell.is-embedded .user-card,
+.app-shell.is-embedded .sidebar-footer .footer-row {
+  display: none;
+}
+
+.app-shell.is-embedded .group-list {
+  order: 1;
+  flex: 1;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.app-shell.is-embedded .group-list::-webkit-scrollbar {
+  display: none;
+}
+
+.app-shell.is-embedded .group-item {
+  width: auto;
+  flex-shrink: 0;
+  padding: 6px 13px;
+  gap: 5px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.app-shell.is-embedded .group-item:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+/* 对齐图 2 BewlyCat 菜单栏选中胶囊风格：浅蓝胶囊底 + 主题蓝加粗文字 */
+.app-shell.is-embedded .group-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.app-shell.is-embedded .group-icon {
+  display: none;
+}
+
+.app-shell.is-embedded .group-name {
+  font-size: 13px;
+}
+
+.app-shell.is-embedded .group-count {
+  font-size: 11px;
+  opacity: 0.72;
+  color: inherit;
+}
+
+.app-shell.is-embedded .group-item.is-active .group-count {
+  color: var(--accent);
+  opacity: 0.88;
+}
+
+.app-shell.is-embedded .group-search-wrap {
+  order: 2;
+  flex-shrink: 0;
+  width: 132px;
+  padding: 0;
+}
+
+.app-shell.is-embedded .group-search-wrap .search-input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-subtle);
+}
+
+.app-shell.is-embedded .sidebar-footer {
+  order: 3;
+  flex-shrink: 0;
+  flex-direction: row;
+  align-items: center;
+  padding: 0;
+  border-top: none;
+  gap: 6px;
+}
+
+.app-shell.is-embedded .organizer-trigger-btn {
+  width: auto;
+  height: 30px;
+  margin-top: 0;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 下方视频主区铺满整个页面宽度（吃掉原左侧栏空出来的全部空间） */
+.app-shell.is-embedded .main-area {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: var(--radius-lg);
+  background: transparent;
+}
+
+.app-shell.is-embedded .topbar {
+  position: static;
+  padding: 4px 2px 8px;
+  background: transparent;
+  border-bottom: none;
+}
+
+.app-shell.is-embedded .active-group-title {
+  font-size: 16px;
+}
+
+.app-shell.is-embedded .member-strip-wrap {
+  padding: 0 2px 6px;
+}
+
+.app-shell.is-embedded .progress-wrap {
+  padding: 2px 2px 6px;
+}
+
+.app-shell.is-embedded .video-grid {
+  padding: 6px 2px 24px;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px;
+}
+
+.app-shell.is-embedded .mobile-only {
+  display: none !important;
+}
+
+.overlay-close-btn {
+  border-color: rgba(0, 174, 236, 0.35);
+}
+
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 860px) {
+  .app-shell.is-overlay .sidebar {
+    position: fixed;
+  }
+
+  .app-shell.is-embedded .sidebar {
+    position: relative;
+    transform: none;
+    box-shadow: none;
+  }
+
+  .app-shell.is-embedded .group-search-wrap {
+    width: 108px;
   }
 }

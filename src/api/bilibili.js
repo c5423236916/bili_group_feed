@@ -132,36 +132,28 @@ async function ensureWbiKeys({ signal, forceRefresh = false } = {}) {
   return { imgKey: wbiCache.imgKey, subKey: wbiCache.subKey };
 }
 
-/**
- * 获取用户的全部关注分组（包含全部关注、特别关注、悄悄关注、默认分组及所有自定义分组）。
- * @param {number} mid
- */
-export async function fetchFollowGroups(mid, { signal } = {}) {
-  const [tagsJson, statJson, whispersJson] = await Promise.all([
-    fetchBiliJson('/x/relation/tags', { signal }),
-    fetchBiliJson(`/x/relation/stat?vmid=${encodeURIComponent(String(mid))}`, { signal }).catch(() => null),
-    fetchBiliJson('/x/relation/whispers?pn=1&ps=1', { signal }).catch(() => null),
-  ]);
-
-  if (tagsJson.code !== 0) {
-    throw new BiliApiError(tagsJson.code, tagsJson.message || '获取关注分组失败');
+function normalizeFollowGroups(tagsJson, statJson, whispersJson) {
+  if (!tagsJson || tagsJson.code !== 0) {
+    throw new BiliApiError(tagsJson?.code ?? 'TAGS_ERROR', tagsJson?.message || '获取关注分组失败');
   }
 
   const rawTags = Array.isArray(tagsJson.data) ? tagsJson.data : [];
-  const totalFollowing = Number(statJson?.data?.following) || 0;
   const whisperCount = Number(whispersJson?.data?.total) || 0;
 
   let specialTag = null;
   let defaultTag = null;
   const customTags = [];
+  let sumTagCount = 0;
 
   for (const tag of rawTags) {
     const tagid = Number(tag.tagid);
+    const count = Number(tag.count) || 0;
+    if (tagid >= 0) sumTagCount += count;
     const normalized = {
       id: `tag:${tagid}`,
       tagid,
       name: String(tag.name || '未命名分组'),
-      count: Number(tag.count) || 0,
+      count,
       tip: String(tag.tip || ''),
       kind: 'tag',
     };
@@ -173,6 +165,8 @@ export async function fetchFollowGroups(mid, { signal } = {}) {
       customTags.push(normalized);
     }
   }
+
+  const totalFollowing = Number(statJson?.data?.following) || sumTagCount;
 
   const groups = [
     {
@@ -218,6 +212,52 @@ export async function fetchFollowGroups(mid, { signal } = {}) {
 
   groups.push(...customTags);
   return groups;
+}
+
+/**
+ * 并行拉取当前登录态与全部关注分组（将原本串行的 nav -> tags 合并为一轮并发，缩短启动时间）。
+ */
+export async function fetchNavAndGroups({ signal } = {}) {
+  const [user, tagsRes, whispersRes] = await Promise.all([
+    fetchNavInfo({ signal }),
+    fetchBiliJson('/x/relation/tags', { signal }).catch((err) => {
+      if (err?.name === 'AbortError') throw err;
+      return { __err: err };
+    }),
+    fetchBiliJson('/x/relation/whispers?pn=1&ps=1', { signal }).catch(() => null),
+  ]);
+
+  if (!user.isLogin) {
+    return { user, groups: [] };
+  }
+
+  if (tagsRes?.__err) {
+    throw tagsRes.__err;
+  }
+
+  const statJson = await fetchBiliJson(
+    `/x/relation/stat?vmid=${encodeURIComponent(String(user.mid))}`,
+    { signal }
+  ).catch(() => null);
+
+  return {
+    user,
+    groups: normalizeFollowGroups(tagsRes, statJson, whispersRes),
+  };
+}
+
+/**
+ * 获取用户的全部关注分组（包含全部关注、特别关注、悄悄关注、默认分组及所有自定义分组）。
+ * @param {number} mid
+ */
+export async function fetchFollowGroups(mid, { signal } = {}) {
+  const [tagsJson, statJson, whispersJson] = await Promise.all([
+    fetchBiliJson('/x/relation/tags', { signal }),
+    fetchBiliJson(`/x/relation/stat?vmid=${encodeURIComponent(String(mid))}`, { signal }).catch(() => null),
+    fetchBiliJson('/x/relation/whispers?pn=1&ps=1', { signal }).catch(() => null),
+  ]);
+
+  return normalizeFollowGroups(tagsJson, statJson, whispersJson);
 }
 
 /**
@@ -475,21 +515,30 @@ export async function fetchUpRecentVideos(member, { offset = '', pageSize = 12, 
 }
 
 /**
- * 精准分组聚合模式：对分组内每位 UP 主限流并发拉取最新视频，并按发布时间倒序实时合并。
+ * 精准分组聚合模式：对分组内每位 UP 主高并发限流拉取最新视频，并按发布时间倒序实时合并。
+ * 遇到 412 / -352 频控时自动动态退避降速并重试，兼顾极速与稳定。
  */
 export async function fetchGroupVideosByMembers(
   members,
-  { signal, onProgress, onPartialVideos, concurrency = 3, perUpLimit = 10 } = {}
+  {
+    signal,
+    onProgress,
+    onPartialVideos,
+    concurrency = 6,
+    perUpLimit = 8,
+    seedVideos = [],
+  } = {}
 ) {
   const total = members.length;
   if (total === 0) {
-    return { videos: [], completed: 0, total: 0, failed: 0 };
+    return { videos: mergeAndSortVideos([], seedVideos), completed: 0, total: 0, failed: 0 };
   }
 
   let cursor = 0;
   let completed = 0;
   let failed = 0;
-  let merged = [];
+  let merged = mergeAndSortVideos([], seedVideos);
+  let adaptiveDelayMs = 20;
 
   async function worker() {
     while (cursor < total) {
@@ -500,26 +549,40 @@ export async function fetchGroupVideosByMembers(
       cursor += 1;
       const member = members[idx];
 
+      let fetched = null;
       try {
-        const res = await fetchUpRecentVideos(member, { pageSize: perUpLimit, signal });
-        if (res.videos.length > 0) {
-          merged = mergeAndSortVideos(merged, res.videos);
-          if (onPartialVideos) {
-            onPartialVideos(merged);
-          }
-        }
+        fetched = await fetchUpRecentVideos(member, { pageSize: perUpLimit, signal });
       } catch (err) {
         if (err?.name === 'AbortError' || err?.code === -101) throw err;
-        failed += 1;
-      } finally {
-        completed += 1;
-        if (onProgress) {
-          onProgress({ completed, total, failed, currentName: member.uname });
+        // 若触发频控（412 / -352），自动退避后重试一次
+        if (err?.httpStatus === 412 || err?.code === -412 || err?.code === -352) {
+          adaptiveDelayMs = Math.min(450, Math.max(220, adaptiveDelayMs * 2));
+          try {
+            await sleep(adaptiveDelayMs + Math.floor(Math.random() * 120), signal);
+            fetched = await fetchUpRecentVideos(member, { pageSize: perUpLimit, signal });
+          } catch (retryErr) {
+            if (retryErr?.name === 'AbortError' || retryErr?.code === -101) throw retryErr;
+            failed += 1;
+          }
+        } else {
+          failed += 1;
         }
       }
 
-      if (cursor < total) {
-        await sleep(90 + Math.floor(Math.random() * 70), signal);
+      if (fetched && fetched.videos.length > 0) {
+        merged = mergeAndSortVideos(merged, fetched.videos);
+        if (onPartialVideos) {
+          onPartialVideos(merged);
+        }
+      }
+
+      completed += 1;
+      if (onProgress) {
+        onProgress({ completed, total, failed, currentName: member.uname });
+      }
+
+      if (cursor < total && adaptiveDelayMs > 0) {
+        await sleep(adaptiveDelayMs + Math.floor(Math.random() * 25), signal);
       }
     }
   }
@@ -536,17 +599,74 @@ export async function fetchGroupVideosByMembers(
 }
 
 /**
- * 全局动态流过滤模式：适合大分组（如 50+ 人），连续翻页全局视频动态并按分组成员 mid 白名单过滤。
+ * 快速预热前几页全局视频动态，供切换任意分组时 0ms 先出首屏最新更新。
+ */
+export async function prefetchGlobalFeedPages({ maxPages = 3, signal } = {}) {
+  const pages = [];
+  let offset = '';
+  let hasMore = true;
+
+  for (let i = 0; i < maxPages && hasMore; i += 1) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const page = await fetchGlobalVideoFeedPage({ offset, signal });
+    pages.push(page);
+    offset = page.offset;
+    hasMore = page.hasMore && Boolean(offset);
+    if (i + 1 < maxPages && hasMore) {
+      await sleep(35, signal);
+    }
+  }
+
+  return {
+    fetchedAt: Date.now(),
+    pages,
+  };
+}
+
+/**
+ * 全局动态流过滤模式：适合大分组（如 36+ 人），优先复用预热页秒出首屏，
+ * 随后连续翻页全局视频动态并边扫边渲染。
  */
 export async function fetchGroupVideosFromGlobalFeed(
   memberMidSet,
-  { startOffset = '', minVideos = 24, maxPages = 8, signal, onProgress } = {}
+  {
+    startOffset = '',
+    minVideos = 24,
+    maxPages = 8,
+    signal,
+    onProgress,
+    onPartialVideos,
+    prefetchedPages = [],
+  } = {}
 ) {
   let offset = startOffset;
   let hasMore = true;
   let pagesFetched = 0;
   let collected = [];
 
+  // 1. 若从首页开始且存在预热页，先 0ms 消费预热数据立刻上屏
+  if (!startOffset && Array.isArray(prefetchedPages) && prefetchedPages.length > 0) {
+    for (const page of prefetchedPages) {
+      if (pagesFetched >= maxPages) break;
+      pagesFetched += 1;
+      offset = page.offset;
+      hasMore = page.hasMore && Boolean(offset);
+      const matched = (page.videos || []).filter((v) => memberMidSet.has(v.authorMid));
+      if (matched.length > 0) {
+        collected = mergeAndSortVideos(collected, matched);
+      }
+    }
+    if (collected.length > 0 && onPartialVideos) {
+      onPartialVideos(collected);
+    }
+    if (onProgress) {
+      onProgress({ pagesFetched, maxPages, matchedCount: collected.length });
+    }
+  }
+
+  // 2. 若数量尚不足，继续向后实时翻页并每页流式回调上屏
   while (hasMore && pagesFetched < maxPages && collected.length < minVideos) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
@@ -560,6 +680,9 @@ export async function fetchGroupVideosFromGlobalFeed(
     const matched = page.videos.filter((v) => memberMidSet.has(v.authorMid));
     if (matched.length > 0) {
       collected = mergeAndSortVideos(collected, matched);
+      if (onPartialVideos) {
+        onPartialVideos(collected);
+      }
     }
 
     if (onProgress) {
@@ -567,7 +690,7 @@ export async function fetchGroupVideosFromGlobalFeed(
     }
 
     if (hasMore && pagesFetched < maxPages && collected.length < minVideos) {
-      await sleep(100, signal);
+      await sleep(40, signal);
     }
   }
 
@@ -581,20 +704,30 @@ export async function fetchGroupVideosFromGlobalFeed(
 
 /**
  * 仅在内存中读取 B 站 CSRF 校验参数 bili_jct（不读取 SESSDATA，不持久化、不打印）。
+ * 在独立扩展页直接调用 chrome.cookies；在 www.bilibili.com 页内融合模式通过后台消息读取。
  */
 async function getBiliCsrfToken() {
-  if (!chrome?.cookies?.get) {
-    throw new BiliApiError('NO_COOKIES_API', '缺少浏览器 Cookie 权限，请重新加载扩展');
+  if (chrome?.cookies?.get) {
+    const cookie = await chrome.cookies.get({
+      url: 'https://www.bilibili.com',
+      name: 'bili_jct',
+    });
+    const token = cookie?.value || '';
+    if (token) return token;
   }
-  const cookie = await chrome.cookies.get({
-    url: 'https://www.bilibili.com',
-    name: 'bili_jct',
-  });
-  const token = cookie?.value || '';
-  if (!token) {
-    throw new BiliApiError(-101, '未检测到 B 站登录 CSRF 凭证，请先在浏览器登录 bilibili.com');
+
+  if (chrome?.runtime?.sendMessage) {
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'GET_BILI_CSRF' });
+      if (resp?.ok && resp.token) {
+        return String(resp.token);
+      }
+    } catch {
+      // 忽略通道异常，统一落入下方登录态提示
+    }
   }
-  return token;
+
+  throw new BiliApiError(-101, '未检测到 B 站登录 CSRF 凭证，请先在浏览器登录 bilibili.com');
 }
 
 async function postBiliForm(path, fields, { signal } = {}) {

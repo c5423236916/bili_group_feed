@@ -2,15 +2,15 @@
   "manifest_version": 3,
   "name": "B站关注分组动态",
   "short_name": "BiliGroupFeed",
-  "version": "1.0.0",
-  "description": "按 B 站关注分组聚合查看 UP 主最新更新视频，按发布时间倒序展示，零页面注入，与 BewlyCat 完美共存。",
+  "version": "1.2.0",
+  "description": "按 B 站关注分组聚合查看 UP 主最新更新视频，按发布时间倒序展示，支持在 BewlyCat 首页同源融合展开（打开视频默认有声），也支持独立页与侧边栏。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "打开 B 站关注分组动态",
+    "default_title": "展开/收起 B 站关注分组动态",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -24,6 +24,30 @@
     "service_worker": "src/background.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.bilibili.com/",
+        "https://www.bilibili.com/?*",
+        "https://www.bilibili.com/index.html*"
+      ],
+      "js": [
+        "src/content-entry.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/*",
+        "icons/*"
+      ],
+      "matches": [
+        "https://www.bilibili.com/*"
+      ]
+    }
+  ],
   "permissions": [
     "declarativeNetRequestWithHostAccess",
     "storage",
