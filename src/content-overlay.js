@@ -447,7 +447,7 @@ function createNativeStyleTab(tabListEl, nativeTabs, styleSig) {
     btnAttrs.type = 'button';
   }
   btnAttrs[BGF_TAB_ATTR] = '1';
-  btnAttrs.title = '按关注分组聚合查看最新视频（Alt+G）';
+  btnAttrs.title = '按关注分组查看最新视频（再次点击刷新，Alt+G 开关）';
 
   const inactiveClasses = [...styleSig.baseClasses, ...styleSig.inactiveOnlyClasses];
   const btnEl = el(templateEntry.btnEl.tagName.toLowerCase(), {
@@ -1187,7 +1187,7 @@ function mountOverlaySystem() {
       e.preventDefault();
       e.stopPropagation();
       if (embeddedState.active) {
-        deactivateEmbeddedMode({ restoreNativeVisual: true });
+        embeddedState.controller?.refreshCurrent();
       } else {
         activateEmbeddedMode();
       }

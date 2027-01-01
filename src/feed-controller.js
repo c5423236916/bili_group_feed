@@ -87,6 +87,8 @@ export function createFeedController({
     currentFailedCount: 0,
     isLoading: false,
     isLoadingMore: false,
+    loadMoreCooldownUntil: 0,
+    renderedVideoKeys: [],
     abortController: null,
     pendingOrganizerJson: null,
     organizerBusy: false,
@@ -475,6 +477,7 @@ export function createFeedController({
     dom.feedFooter.hidden = true;
     dom.videoGrid.hidden = false;
     dom.videoGrid.replaceChildren();
+    state.renderedVideoKeys = [];
 
     for (let i = 0; i < count; i += 1) {
       dom.videoGrid.appendChild(
@@ -693,6 +696,32 @@ export function createFeedController({
     );
   }
 
+  function getVideoKey(video) {
+    return video.bvid || (video.aid ? `av${video.aid}` : video.dynamicId || video.url);
+  }
+
+  function renderFooterStatus(visibleCount, loadingText = '正在自动加载更多视频…') {
+    dom.feedFooter.hidden = false;
+    dom.footerStatus.replaceChildren();
+
+    if (state.isLoadingMore) {
+      dom.footerStatus.appendChild(el('span', { className: 'footer-spinner', attrs: { 'aria-hidden': 'true' } }));
+      dom.footerStatus.appendChild(el('span', { text: loadingText }));
+      return;
+    }
+
+    if (state.currentHasMore) {
+      const hint = state.videoSearch.trim()
+        ? `当前匹配 ${visibleCount} 条视频`
+        : `已按发布时间倒序展示 ${visibleCount} 条视频 · 继续向下滚动自动加载更多`;
+      dom.footerStatus.appendChild(el('span', { text: hint }));
+    } else {
+      dom.footerStatus.appendChild(
+        el('span', { text: `已按发布时间倒序展示全部 ${visibleCount} 条近期更新` })
+      );
+    }
+  }
+
   function renderVideos() {
     updateHeaderSummary();
     const list = getFilteredVideos();
@@ -701,6 +730,7 @@ export function createFeedController({
       if (state.isLoading) {
         return;
       }
+      state.renderedVideoKeys = [];
       if (state.videoSearch.trim()) {
         renderStatePanel({
           title: '没有匹配的视频',
@@ -731,6 +761,13 @@ export function createFeedController({
           onClick: () => loadActiveFeed({ forceRefresh: true }),
         },
       ];
+      if (state.currentHasMore && state.currentMode === 'global') {
+        actions.unshift({
+          label: '继续向更早动态翻页',
+          primary: !canSwitchToMembers,
+          onClick: () => handleLoadMore(),
+        });
+      }
       if (canSwitchToMembers) {
         actions.unshift({
           label: '切换「按UP精准聚合」深度拉取',
@@ -746,39 +783,48 @@ export function createFeedController({
         title: '暂时没有拉取到视频更新',
         desc:
           state.currentMode === 'global'
-            ? '最近几页全局动态里没有该分组 UP 主的投稿，可点击“加载更多”继续往后翻，或切换到「按UP精准聚合」。'
+            ? '最近几页全局动态里没有该分组 UP 主的投稿，可继续向下滚动或点击“继续向更早动态翻页”，也可切换到「按UP精准聚合」。'
             : '该分组下目前没有 UP 主或近期暂无视频投稿。',
         actions,
       });
 
       if (state.currentHasMore && state.currentMode === 'global') {
-        dom.feedFooter.hidden = false;
-        dom.footerStatus.textContent = '可继续向更早的全局动态翻页查找';
-        dom.btnLoadMore.hidden = false;
+        renderFooterStatus(0);
       }
       return;
     }
 
     dom.statePanel.hidden = true;
     dom.videoGrid.hidden = false;
-    dom.videoGrid.replaceChildren();
 
-    const frag = document.createDocumentFragment();
-    for (const video of list) {
-      frag.appendChild(createVideoCard(video));
-    }
-    dom.videoGrid.appendChild(frag);
+    const nextKeys = list.map((v) => getVideoKey(v));
+    const prevKeys = state.renderedVideoKeys;
+    const canAppendOnly =
+      prevKeys.length > 0 &&
+      nextKeys.length >= prevKeys.length &&
+      dom.videoGrid.childElementCount === prevKeys.length &&
+      prevKeys.every((k, idx) => nextKeys[idx] === k);
 
-    dom.feedFooter.hidden = false;
-    if (state.currentHasMore) {
-      dom.footerStatus.textContent = `当前已按发布时间倒序展示 ${list.length} 条视频`;
-      dom.btnLoadMore.hidden = false;
-      dom.btnLoadMore.disabled = state.isLoadingMore;
-      dom.btnLoadMore.textContent = state.isLoadingMore ? '正在加载更多…' : '加载更多视频';
+    if (canAppendOnly) {
+      if (nextKeys.length > prevKeys.length) {
+        const frag = document.createDocumentFragment();
+        for (let i = prevKeys.length; i < list.length; i += 1) {
+          frag.appendChild(createVideoCard(list[i]));
+        }
+        dom.videoGrid.appendChild(frag);
+        state.renderedVideoKeys = nextKeys;
+      }
     } else {
-      dom.footerStatus.textContent = `已按发布时间倒序展示全部 ${list.length} 条近期更新`;
-      dom.btnLoadMore.hidden = true;
+      dom.videoGrid.replaceChildren();
+      const frag = document.createDocumentFragment();
+      for (const video of list) {
+        frag.appendChild(createVideoCard(video));
+      }
+      dom.videoGrid.appendChild(frag);
+      state.renderedVideoKeys = nextKeys;
     }
+
+    renderFooterStatus(list.length);
   }
 
   async function getOrFetchGroupMembers(group, { forceRefresh = false, signal } = {}) {
@@ -1055,12 +1101,12 @@ export function createFeedController({
 
   async function handleLoadMore() {
     if (state.isLoading || state.isLoadingMore || !state.currentHasMore) return;
+    if (Date.now() < state.loadMoreCooldownUntil) return;
     const group = getActiveGroup();
     if (!group) return;
 
     state.isLoadingMore = true;
-    dom.btnLoadMore.disabled = true;
-    dom.btnLoadMore.textContent = '正在加载更多…';
+    renderFooterStatus(getFilteredVideos().length);
 
     const controller = new AbortController();
     state.abortController = controller;
@@ -1089,17 +1135,15 @@ export function createFeedController({
       } else if (state.currentMode === 'global') {
         const members = state.membersCache.get(group.id)?.members || [];
         const midSet = new Set(members.map((m) => m.mid));
-        updateProgress(true, 20, `正在继续翻页筛选「${group.name}」…`);
         const res = await fetchGroupVideosFromGlobalFeed(midSet, {
           startOffset: state.currentOffset,
-          minVideos: 16,
+          minVideos: 18,
           maxPages: 6,
           signal,
           onProgress: ({ pagesFetched, maxPages, matchedCount }) => {
-            updateProgress(
-              true,
-              20 + (pagesFetched / maxPages) * 75,
-              `已继续扫描 ${pagesFetched}/${maxPages} 页，新增 ${matchedCount} 条…`
+            renderFooterStatus(
+              getFilteredVideos().length,
+              `正在自动加载更多（已扫描 ${pagesFetched}/${maxPages} 页，新增 ${matchedCount} 条）…`
             );
           },
           onPartialVideos: (partialList) => {
@@ -1110,7 +1154,6 @@ export function createFeedController({
         state.currentVideos = mergeAndSortVideos(state.currentVideos, res.videos);
         state.currentOffset = res.offset;
         state.currentHasMore = res.hasMore;
-        updateProgress(false);
       }
 
       state.feedCache.set(cacheKey, {
@@ -1124,13 +1167,55 @@ export function createFeedController({
       schedulePersistCache();
     } catch (err) {
       if (err?.name !== 'AbortError') {
-        showToast(err?.message || '加载更多失败，请稍后重试');
+        state.loadMoreCooldownUntil = Date.now() + 2500;
+        showToast(err?.message || '自动加载更多失败，请稍后继续向下滚动重试');
       }
       updateProgress(false);
     } finally {
       state.isLoadingMore = false;
       renderVideos();
     }
+  }
+
+  function isScrollNearBottom(thresholdPx = 280) {
+    if (mode === 'page') {
+      const docEl = document.documentElement;
+      const scrollTop = window.scrollY || docEl.scrollTop || 0;
+      const remaining = docEl.scrollHeight - scrollTop - window.innerHeight;
+      return remaining <= thresholdPx;
+    }
+    const scroller = dom.mainArea;
+    if (!scroller) return false;
+    const remaining = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    return remaining <= thresholdPx;
+  }
+
+  function maybeAutoLoadMore(thresholdPx = 280) {
+    if (state.isLoading || state.isLoadingMore || !state.currentHasMore) return;
+    if (state.videoSearch.trim()) return;
+    if (Date.now() < state.loadMoreCooldownUntil) return;
+    if (isScrollNearBottom(thresholdPx)) {
+      handleLoadMore();
+    }
+  }
+
+  function scrollFeedToTop() {
+    if (mode === 'page') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (dom.mainArea) {
+      dom.mainArea.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function refreshCurrent() {
+    scrollFeedToTop();
+    if (!state.user?.isLogin) {
+      return bootstrap();
+    }
+    if (state.isLoading) return Promise.resolve();
+    showToast('正在刷新最新视频…');
+    ensureGlobalFeedPool({ force: true });
+    return loadActiveFeed({ forceRefresh: true });
   }
 
   function renderLoginRequired() {
@@ -1436,17 +1521,36 @@ export function createFeedController({
     });
 
     dom.btnRefresh.addEventListener('click', () => {
-      if (!state.user?.isLogin) {
-        bootstrap();
-        return;
-      }
-      ensureGlobalFeedPool({ force: true });
-      loadActiveFeed({ forceRefresh: true });
+      refreshCurrent();
     });
 
-    dom.btnLoadMore.addEventListener('click', () => {
-      handleLoadMore();
-    });
+    // 无限瀑布流：滚动接近底部或到底后继续向下滚轮，自动拉取更多视频追加到下方
+    const scrollTarget = mode === 'page' ? window : dom.mainArea;
+    if (scrollTarget) {
+      let scrollTicking = false;
+      scrollTarget.addEventListener(
+        'scroll',
+        () => {
+          if (scrollTicking) return;
+          scrollTicking = true;
+          requestAnimationFrame(() => {
+            scrollTicking = false;
+            maybeAutoLoadMore(300);
+          });
+        },
+        { passive: true }
+      );
+
+      scrollTarget.addEventListener(
+        'wheel',
+        (e) => {
+          if (e.deltaY > 0) {
+            maybeAutoLoadMore(120);
+          }
+        },
+        { passive: true }
+      );
+    }
 
     dom.fetchModeGroup.addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
@@ -1628,6 +1732,7 @@ export function createFeedController({
   return {
     restorePreferences,
     bootstrap,
+    refreshCurrent,
     ensureInitialized() {
       if (!state.initialized && !state.initializing) {
         return bootstrap();

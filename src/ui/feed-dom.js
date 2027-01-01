@@ -176,12 +176,8 @@ export function buildFeedAppDom({ logoUrl, mode = 'embedded' }) {
   const videoGrid = el('section', { className: 'video-grid', attrs: { 'aria-label': '视频更新列表' } });
 
   const footerStatus = el('div', { className: 'footer-status' });
-  const btnLoadMore = el('button', {
-    className: 'ghost-btn',
-    text: '加载更多视频',
-    attrs: { type: 'button', hidden: '' },
-  });
-  const feedFooter = el('footer', { className: 'feed-footer', attrs: { hidden: '' } }, footerStatus, btnLoadMore);
+  const btnLoadMore = null;
+  const feedFooter = el('footer', { className: 'feed-footer', attrs: { hidden: '' } }, footerStatus);
 
   const mainArea = el(
     'main',
@@ -319,6 +315,7 @@ export function buildFeedAppDom({ logoUrl, mode = 'embedded' }) {
       progressText,
       memberStripWrap,
       memberStrip,
+      mainArea,
       statePanel,
       videoGrid,
       feedFooter,
